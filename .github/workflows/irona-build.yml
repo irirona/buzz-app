@@ -1,0 +1,32 @@
+name: Irona fork desktop build
+
+on:
+  push:
+    branches: [feat/nip46-remote-signer]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    uses: ./.github/workflows/desktop-build.yml
+    with:
+      candidates: true   # no signing, no updater feed, no backup service
+    secrets: inherit
+
+  attach-assets:
+    needs: build-linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist
+      - name: Upload to GitHub Release as assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create irona-nip46 dist/* --title "buzz-app + NIP-46 remote signer" --notes "Automated Linux build of branch feat/nip46-remote-signer ($GITHUB_SHA). Unsigned candidate build: no updater, no code signing." --repo irirona/buzz-app || true
+          gh release upload irona-nip46 dist/* --clobber --repo irirona/buzz-app
