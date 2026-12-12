@@ -28,8 +28,10 @@ pub async fn mesh_compute_widget_open<R: tauri::Runtime>(
     .inner_size(200.0, 200.0)
     .min_inner_size(96.0, 96.0)
     .max_inner_size(320.0, 320.0)
-    .resizable(true)
-    .always_on_top(true);
+    .resizable(true);
+    // Always-on-top is a desktop-only window trait; Android has no such API.
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.always_on_top(true);
     // Keep the webview opaque. On macOS, the native frame supplies rounded
     // clipping without enabling Tauri's app-wide private API. On Android the
     // desktop window API (decorations) does not exist at all.
