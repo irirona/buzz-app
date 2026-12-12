@@ -136,8 +136,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create irona-nip46 dist/* \
+          gh release create irona-nip46 --repo irirona/buzz-app dist/* \
             --title "buzz-app + NIP-46 remote signer" \
             --notes "Unsigned desktop builds of branch feat/nip46-remote-signer: macOS DMGs (arm64/x64 — right-click → Open on first launch) and Linux deb/AppImage. No updater, no code signing." \
             || true
-          gh release upload irona-nip46 dist/* --clobber
+          gh release upload irona-nip46 --repo irirona/buzz-app dist/* --clobber

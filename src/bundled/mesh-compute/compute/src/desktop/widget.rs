@@ -29,10 +29,12 @@ pub async fn mesh_compute_widget_open<R: tauri::Runtime>(
     .min_inner_size(96.0, 96.0)
     .max_inner_size(320.0, 320.0)
     .resizable(true)
-    // Keep the webview opaque. On macOS, the native frame supplies rounded
-    // clipping without enabling Tauri's app-wide private API.
-    .decorations(cfg!(target_os = "macos"))
     .always_on_top(true);
+    // Keep the webview opaque. On macOS, the native frame supplies rounded
+    // clipping without enabling Tauri's app-wide private API. On Android the
+    // desktop window API (decorations) does not exist at all.
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.decorations(cfg!(target_os = "macos"));
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
