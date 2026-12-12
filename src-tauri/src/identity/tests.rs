@@ -84,6 +84,7 @@ fn identity(store: &Arc<Memory>) -> Identity {
         state: State::Unread,
         store: Box::new(store.clone()),
         legacy: None,
+        remote: None,
     }
 }
 fn fixture() -> Key {

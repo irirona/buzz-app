@@ -55,6 +55,7 @@ mod mesh_compute;
 mod private_folder;
 use mesh_compute::MeshHost;
 mod identity;
+mod nip46;
 mod native_mcp;
 mod nsec_backup;
 mod nsec_backup_choice;
@@ -119,6 +120,8 @@ mod system_clock;
 use identity::{
     identity_create, identity_export, identity_import, identity_import_legacy,
     identity_legacy_available, identity_prepare_remote_agent_authorization, identity_restore,
+    identity_remote_connect_offer, identity_remote_pair_bunker, identity_remote_pair_nostrconnect,
+    identity_remote_parse_uri, identity_remote_status, identity_remote_unpair,
     identity_sign_builderlab_binding, IdentityHost,
 };
 use relay::relay_agent_control;
@@ -813,6 +816,12 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         nsec_backup_choice,
         nsec_backup_set_choice,
         identity_prepare_remote_agent_authorization,
+        identity_remote_parse_uri,
+        identity_remote_status,
+        identity_remote_pair_bunker,
+        identity_remote_connect_offer,
+        identity_remote_pair_nostrconnect,
+        identity_remote_unpair,
         identity_sign_builderlab_binding,
         federated_identity::federated_identity_snapshot,
         federated_identity::federated_identity_servers,
