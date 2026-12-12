@@ -129,21 +129,20 @@ use identity::{
     identity_remote_parse_uri, identity_remote_status, identity_remote_unpair, identity_restore,
     identity_sign_builderlab_binding, IdentityHost,
 };
-use relay::relay_agent_control;
-use relay::{
-    file_download, media_download, media_lift_subject, media_stream_base,
-    relay_agent_library, relay_agent_log_proof, relay_agent_memories_read, relay_agent_observer,
-    relay_agent_resolve, relay_channel_publish, relay_channel_sign, relay_decode_read_state,
-    relay_decode_reminders, relay_decode_sidebar, relay_decode_thread_follows,
-    relay_direct_message, relay_git_authorization, relay_http, relay_http_cancel, relay_kit_decode,
-    relay_kit_prepare, relay_kit_sign, relay_project_git, relay_project_git_cancel,
-    relay_publish_read_state, relay_publish_thread_follows, relay_sign, relay_sign_read_state,
-    relay_sign_reminder, relay_sign_sidebar, relay_sign_thread_follows, relay_upload,
-    relay_upload_begin, relay_upload_cancel, relay_upload_chunk, relay_verify_signatures,
-    relay_workflow_runs,
-};
 #[cfg(not(target_os = "android"))]
 use relay::media_copy_image;
+use relay::relay_agent_control;
+use relay::{
+    file_download, media_download, media_lift_subject, media_stream_base, relay_agent_library,
+    relay_agent_log_proof, relay_agent_memories_read, relay_agent_observer, relay_agent_resolve,
+    relay_channel_publish, relay_channel_sign, relay_decode_read_state, relay_decode_reminders,
+    relay_decode_sidebar, relay_decode_thread_follows, relay_direct_message,
+    relay_git_authorization, relay_http, relay_http_cancel, relay_kit_decode, relay_kit_prepare,
+    relay_kit_sign, relay_project_git, relay_project_git_cancel, relay_publish_read_state,
+    relay_publish_thread_follows, relay_sign, relay_sign_read_state, relay_sign_reminder,
+    relay_sign_sidebar, relay_sign_thread_follows, relay_upload, relay_upload_begin,
+    relay_upload_cancel, relay_upload_chunk, relay_verify_signatures, relay_workflow_runs,
+};
 use relay::{huddle_close, huddle_open, huddle_pcm, huddle_touch, Huddles};
 #[cfg(not(target_os = "android"))]
 #[path = "terminal/mod.rs"]
@@ -189,6 +188,7 @@ use notifications::{notification_show, Notifications};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tauri::Manager as _;
+#[cfg(not(target_os = "android"))]
 use tauri_plugin_dialog::DialogExt;
 // [android-spike] terminal_* commands and Terminals exist on every target:
 // desktop uses terminal/mod.rs (portable-pty PTYs); Android uses the
@@ -1220,10 +1220,13 @@ pub fn run() {
             app.state::<federated_identity::FederatedIdentity>()
                 .watch(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
+                // [android-spike] Window-geometry restore is desktop-only.
                 #[cfg(not(target_os = "android"))]
                 if let Err(error) = window_state::restore(&window.as_ref().window()) {
                     eprintln!("Could not restore Buzz window: {error}");
                 }
+                #[cfg(target_os = "android")]
+                let _ = &window;
                 #[cfg(target_os = "macos")]
                 if let Err(error) = window_state::opaque_background(&window) {
                     eprintln!("Could not set the Buzz window background: {error}");
@@ -1597,6 +1600,8 @@ fn credential_notice<R: tauri::Runtime>(
                 // [android-spike] No user-attention API on mobile; the emit below alerts.
                 #[cfg(not(target_os = "android"))]
                 let _ = window.request_user_attention(Some(tauri::UserAttentionType::Critical));
+                #[cfg(target_os = "android")]
+                let _ = &window;
             }
             app.emit_to("main", "credential-pair-request", request)
         }

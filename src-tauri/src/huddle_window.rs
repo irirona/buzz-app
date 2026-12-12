@@ -13,6 +13,7 @@ const LABEL: &str = "huddle";
 trait DesktopWindowExt {
     fn cfg_center(self) -> Self;
     fn cfg_always_on_top(self, on: bool) -> Self;
+    fn cfg_focused(self, on: bool) -> Self;
 }
 #[cfg(not(target_os = "android"))]
 impl<'a, R: tauri::Runtime, M: tauri::Manager<R>> DesktopWindowExt
@@ -24,6 +25,9 @@ impl<'a, R: tauri::Runtime, M: tauri::Manager<R>> DesktopWindowExt
     fn cfg_always_on_top(self, on: bool) -> Self {
         self.always_on_top(on)
     }
+    fn cfg_focused(self, on: bool) -> Self {
+        self.focused(on)
+    }
 }
 #[cfg(target_os = "android")]
 impl<'a, R: tauri::Runtime, M: tauri::Manager<R>> DesktopWindowExt
@@ -32,7 +36,10 @@ impl<'a, R: tauri::Runtime, M: tauri::Manager<R>> DesktopWindowExt
     fn cfg_center(self) -> Self {
         self
     }
-    fn cfg_always_on_top(self, on: bool) -> Self {
+    fn cfg_always_on_top(self, _on: bool) -> Self {
+        self
+    }
+    fn cfg_focused(self, _on: bool) -> Self {
         self
     }
 }
@@ -417,7 +424,7 @@ pub(crate) async fn huddle_window_open<R: tauri::Runtime>(
         // [android-spike] center/always_on_top builder/window APIs are
         // desktop-only; on mobile the default placement is used.
         .cfg_center()
-        .focused(raise == Raise::Focus)
+        .cfg_focused(raise == Raise::Focus)
         .cfg_always_on_top(raise == Raise::Ring)
         .disable_drag_drop_handler()
         .build()
