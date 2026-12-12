@@ -454,7 +454,7 @@ fn mac_error(error: security_framework::base::Error) -> Error {
     not(test),
     not(any(target_os = "macos", target_os = "windows", target_os = "linux"))
 ))]
-fn read(_: &str, _: &str) -> Result<Zeroizing<Vec<u8>>> {
+pub fn read(_: &str, _: &str) -> Result<Zeroizing<Vec<u8>>> {
     Err(Error::Unavailable)
 }
 
@@ -462,7 +462,23 @@ fn read(_: &str, _: &str) -> Result<Zeroizing<Vec<u8>>> {
     not(test),
     not(any(target_os = "macos", target_os = "windows", target_os = "linux"))
 ))]
-fn copy(_: &str, _: &str, _: &str) -> Result<()> {
+pub fn copy(_: &str, _: &str, _: &str) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(all(
+    not(test),
+    not(any(target_os = "macos", target_os = "windows", target_os = "linux"))
+))]
+pub fn replace(_: &str, _: &str, _: &[u8]) -> Result<()> {
+    Err(Error::Unavailable)
+}
+
+#[cfg(all(
+    not(test),
+    not(any(target_os = "macos", target_os = "windows", target_os = "linux"))
+))]
+pub fn delete(_: &str, _: &str) -> Result<()> {
     Err(Error::Unavailable)
 }
 

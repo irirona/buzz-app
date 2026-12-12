@@ -61,14 +61,16 @@ struct Record {
 
 /// The original native backup owner uses the same key-custody namespace.
 pub(crate) fn root() -> Option<PathBuf> {
-    #[cfg(unix)]
+    // Android is unix but links no `nix`: the OS account's home is unreadable
+    // through this API there, so fall through to the non-unix branch.
+    #[cfg(all(unix, not(target_os = "android")))]
     let home = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
         .ok()
         .flatten()
         .map(|user| user.dir);
     #[cfg(windows)]
     let home = dirs::home_dir();
-    #[cfg(not(any(unix, windows)))]
+    #[cfg(not(any(all(unix, not(target_os = "android")), windows)))]
     let home: Option<PathBuf> = None;
     home.filter(|path| path.is_absolute()).map(|path| {
         path.join(".buzz-foundation/nsec-backups")

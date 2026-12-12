@@ -1,3 +1,4 @@
+#[cfg(not(target_os = "android"))]
 use tauri::Window;
 use wry::{WebView, WebViewBuilder};
 
@@ -937,4 +938,42 @@ pub(super) fn install_builderlab_cookie(
     _bootstrap: &super::builderlab::Bootstrap,
 ) -> Result<tokio::sync::mpsc::Receiver<()>, String> {
     Err("Builderlab viewer sign-in is supported only on macOS".into())
+}
+
+// [android-spike] The embedded Buzz Browser has no Android implementation: its
+// wry guest is desktop-only. All entry points refuse, matching the Linux
+// no-support behavior, so the desktop code paths stay byte-for-byte.
+#[cfg(target_os = "android")]
+pub(super) fn resize_guest(
+    _guest: &WebView,
+    _host: &tauri::Webview,
+    _bounds: super::BrowserBounds,
+) -> Result<(), String> {
+    Err("Embedded Buzz Browser is not supported on this platform".into())
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn build_guest(
+    _builder: WebViewBuilder<'_>,
+    _window: &tauri::Window,
+) -> Result<WebView, String> {
+    Err("Embedded Buzz Browser is not supported on this platform".into())
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn deny_permissions(
+    _guest: &WebView,
+    _open_window: impl Fn(&str) + 'static,
+) -> Result<Permissions, String> {
+    Err("Embedded Buzz Browser is not supported on this platform".into())
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn back(_guest: &WebView) -> Result<(), String> {
+    Err("Embedded Buzz Browser is not supported on this platform".into())
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn forward(_guest: &WebView) -> Result<(), String> {
+    Err("Embedded Buzz Browser is not supported on this platform".into())
 }

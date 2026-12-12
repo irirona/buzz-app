@@ -114,10 +114,16 @@ pub(crate) fn focus<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Resu
         window.gtk_window().map_err(|e| e.to_string())?.present();
         Ok(())
     }
-    #[cfg(not(target_os = "linux"))]
+    // [android-spike] Mobile webviews have no unminimize; show/focus still work.
+    #[cfg(all(not(target_os = "linux"), not(target_os = "android")))]
     {
         window.show().map_err(|e| e.to_string())?;
         window.unminimize().map_err(|e| e.to_string())?;
+        window.set_focus().map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "android")]
+    {
+        window.show().map_err(|e| e.to_string())?;
         window.set_focus().map_err(|e| e.to_string())
     }
 }

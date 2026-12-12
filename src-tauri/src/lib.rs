@@ -106,6 +106,7 @@ mod subject_lift;
 mod web_inspector;
 mod webhook_gateway;
 mod window_controls;
+#[cfg(not(target_os = "android"))]
 mod window_state;
 mod workspace_folder;
 use legacy_communities::legacy_communities;
@@ -130,7 +131,7 @@ use identity::{
 };
 use relay::relay_agent_control;
 use relay::{
-    file_download, media_copy_image, media_download, media_lift_subject, media_stream_base,
+    file_download, media_download, media_lift_subject, media_stream_base,
     relay_agent_library, relay_agent_log_proof, relay_agent_memories_read, relay_agent_observer,
     relay_agent_resolve, relay_channel_publish, relay_channel_sign, relay_decode_read_state,
     relay_decode_reminders, relay_decode_sidebar, relay_decode_thread_follows,
@@ -141,6 +142,8 @@ use relay::{
     relay_upload_begin, relay_upload_cancel, relay_upload_chunk, relay_verify_signatures,
     relay_workflow_runs,
 };
+#[cfg(not(target_os = "android"))]
+use relay::media_copy_image;
 use relay::{huddle_close, huddle_open, huddle_pcm, huddle_touch, Huddles};
 #[cfg(not(target_os = "android"))]
 #[path = "terminal/mod.rs"]
@@ -375,6 +378,13 @@ async fn workspace_pick_folder<R: tauri::Runtime>(
             .find(|dir| dir.is_dir())
             .map(|dir| dir.to_path_buf())
     });
+    // [android-spike] The blocker-mode desktop folder picker is not on mobile.
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, title, start, home);
+        Err("Folder picking is unavailable on this platform".into())
+    }
+    #[cfg(not(target_os = "android"))]
     tauri::async_runtime::spawn_blocking(move || {
         let dialog = app
             .dialog()
@@ -423,6 +433,13 @@ async fn plugin_import_folder<R: tauri::Runtime>(
         })
         .await;
     }
+    // [android-spike] No desktop folder picker on mobile; a path must be given.
+    #[cfg(target_os = "android")]
+    {
+        let _ = (&app, &imports, upload, path, check_only);
+        return Err("Plugin folder picking is unavailable on this platform".into());
+    }
+    #[cfg(not(target_os = "android"))]
     prepare_import(imports.inner().clone(), move || {
         if let Some(upload) = upload {
             return prepare_upload(upload).map(Some);
@@ -797,6 +814,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         credential_service::credential_pair_prompt,
         credential_service::credential_pairings_list,
         credential_service::credential_pairing_revoke,
+        #[cfg(not(target_os = "android"))]
         window_state::onboarding_preserve_window,
         huddle_window_reset_incoming,
         huddle_window_open,
@@ -907,6 +925,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         ffmpeg_install::install_ffmpeg,
         saved_downloads::media_download_status,
         saved_downloads::media_download_open,
+        #[cfg(not(target_os = "android"))]
         media_copy_image,
         media_lift_subject,
         subject_lift::media_lift_subject_supported,
@@ -1157,11 +1176,15 @@ pub fn run() {
     };
     let builder = builder
         .plugin(window_controls::init())
-        .plugin(window_state::builder().build())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(app_navigation::init());
+    // [android-spike] The window-state plugin is desktop-only (no maximize/
+    // fullscreen/unminimize window APIs on mobile). Android keeps default
+    // window geometry; the helper module below is gated to match.
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.plugin(window_state::builder().build());
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(writing_tools_affordance::init());
     let builder = builder
@@ -1197,6 +1220,7 @@ pub fn run() {
             app.state::<federated_identity::FederatedIdentity>()
                 .watch(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(not(target_os = "android"))]
                 if let Err(error) = window_state::restore(&window.as_ref().window()) {
                     eprintln!("Could not restore Buzz window: {error}");
                 }
@@ -1517,6 +1541,7 @@ pub fn run() {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<pairing::Pairing>().cancel_all(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<relay::Spools>().cancel_all(&window.state::<relay::Uploads>()); }
             // The plugin updates its cached geometry here, for its next file save.
+            #[cfg(not(target_os = "android"))]
             window_state::window_event(window, event);
             #[cfg(target_os = "macos")]
             if window.label() == "main" {
@@ -1542,6 +1567,7 @@ pub fn run() {
             }
             if matches!(event, tauri::RunEvent::Exit) {
                 // The window-state plugin has just saved; record the scale it measured at.
+                #[cfg(not(target_os = "android"))]
                 window_state::save_scale(app);
                 shut_down(app);
                 #[cfg(target_os = "macos")]
@@ -1568,6 +1594,8 @@ fn credential_notice<R: tauri::Runtime>(
     let _ = match notice {
         Notice::Ask(request) => {
             if let Some(window) = app.get_webview_window("main") {
+                // [android-spike] No user-attention API on mobile; the emit below alerts.
+                #[cfg(not(target_os = "android"))]
                 let _ = window.request_user_attention(Some(tauri::UserAttentionType::Critical));
             }
             app.emit_to("main", "credential-pair-request", request)

@@ -2032,6 +2032,7 @@ fn check_webp_vp8_frames(bytes: &[u8], max_bytes: usize) -> Result<()> {
 
 /// Decode only formats the gallery can paste, with a bound on both encoded and
 /// expanded bytes. The URL extension and remote Content-Type are not evidence.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn clipboard_pixels(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
     const MAX_IMAGE_BYTES: usize = 50 * 1024 * 1024;
     if bytes.len() > MAX_IMAGE_BYTES {
@@ -2079,6 +2080,9 @@ fn clipboard_pixels(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
 
 /// The host owns authenticated media access and the OS clipboard. Never hand
 /// bearer tokens or privileged fetch capability to the webview.
+/// [android-spike] arboard's clipboard has no Android backend.
+#[cfg_attr(target_os = "android", allow(dead_code))]
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 pub(crate) async fn media_copy_image<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,

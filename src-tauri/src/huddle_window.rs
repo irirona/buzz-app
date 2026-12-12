@@ -6,6 +6,46 @@ use tauri::{ipc::Channel, Manager, WebviewWindow};
 
 type Result<T> = std::result::Result<T, String>;
 const LABEL: &str = "huddle";
+
+/// [android-spike] `center` and `always_on_top` are desktop-only window APIs;
+/// on Android both are skipped. The runtime companion call is a desktop-only
+/// no-op there too.
+trait DesktopWindowExt {
+    fn cfg_center(self) -> Self;
+    fn cfg_always_on_top(self, on: bool) -> Self;
+}
+#[cfg(not(target_os = "android"))]
+impl<'a, R: tauri::Runtime, M: tauri::Manager<R>> DesktopWindowExt
+    for tauri::WebviewWindowBuilder<'a, R, M>
+{
+    fn cfg_center(self) -> Self {
+        self.center()
+    }
+    fn cfg_always_on_top(self, on: bool) -> Self {
+        self.always_on_top(on)
+    }
+}
+#[cfg(target_os = "android")]
+impl<'a, R: tauri::Runtime, M: tauri::Manager<R>> DesktopWindowExt
+    for tauri::WebviewWindowBuilder<'a, R, M>
+{
+    fn cfg_center(self) -> Self {
+        self
+    }
+    fn cfg_always_on_top(self, on: bool) -> Self {
+        self
+    }
+}
+fn cfg_set_always_on_top<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, on: bool) {
+    // Only the desktop branch leaves the ring mode; mobile windows have no
+    // always-on-top state to clear.
+    #[cfg(not(target_os = "android"))]
+    if let Err(error) = window.set_always_on_top(on) {
+        eprintln!("Could not update the huddle companion window: {error}");
+    }
+    #[cfg(target_os = "android")]
+    let _ = (window, on);
+}
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct View {
@@ -374,9 +414,11 @@ pub(crate) async fn huddle_window_open<R: tauri::Runtime>(
         .title("Huddle — Buzz")
         .inner_size(520.0, 560.0)
         .min_inner_size(360.0, 400.0)
-        .center()
+        // [android-spike] center/always_on_top builder/window APIs are
+        // desktop-only; on mobile the default placement is used.
+        .cfg_center()
         .focused(raise == Raise::Focus)
-        .always_on_top(raise == Raise::Ring)
+        .cfg_always_on_top(raise == Raise::Ring)
         .disable_drag_drop_handler()
         .build()
         .map_err(|e| e.to_string())?,
@@ -516,9 +558,7 @@ pub(crate) fn huddle_window_update<R: tauri::Runtime>(
     if let Some(mut view) = view {
         if leaves_ring(&session.view.phase, &view.phase) {
             if let Some(companion) = window.app_handle().get_webview_window(LABEL) {
-                companion
-                    .set_always_on_top(false)
-                    .map_err(|e| e.to_string())?;
+                cfg_set_always_on_top(&companion, false);
             }
         }
         // Activity-only patches omit the unchanged message list. Watch still

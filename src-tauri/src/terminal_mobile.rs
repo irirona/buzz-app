@@ -68,7 +68,7 @@ pub(crate) async fn terminal_spawn(
     owner: String,
 ) -> Result<String, String> {
     let _ = (&state, &owner);
-    Err(super::REFUSAL.into())
+    Err(REFUSAL.into())
 }
 
 #[tauri::command]
@@ -78,7 +78,7 @@ pub(crate) async fn terminal_read(
     id: String,
 ) -> Result<tauri::ipc::Response, String> {
     let _ = (&state, &owner, &id);
-    Err(super::REFUSAL.into())
+    Err(REFUSAL.into())
 }
 
 #[tauri::command]
@@ -89,7 +89,7 @@ pub(crate) async fn terminal_write(
     data: String,
 ) -> Result<(), String> {
     let _ = (&state, &owner, &id, &data);
-    Err(super::REFUSAL.into())
+    Err(REFUSAL.into())
 }
 
 #[tauri::command]
@@ -101,7 +101,7 @@ pub(crate) async fn terminal_resize(
     rows: u16,
 ) -> Result<(), String> {
     let _ = (&state, &owner, &id, &cols, &rows);
-    Err(super::REFUSAL.into())
+    Err(REFUSAL.into())
 }
 
 #[tauri::command]
