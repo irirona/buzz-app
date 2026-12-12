@@ -1786,9 +1786,10 @@ pub async fn identity_remote_pair_nostrconnect(
     let (session, transport) =
         crate::nip46::complete_nostrconnect(&keys, &secret, &relays).await?;
     let key = session.get_public_key(&transport).await?;
+    let peer = key.to_string();
     let saved = crate::nip46::Pairing::from_parts(key, secret, relays)?;
     crate::nip46::write_saved_pairing(Some(&saved))?;
-    Ok(serde_json::json!({"peer": key}))
+    Ok(serde_json::json!({"peer": peer}))
 }
 
 /// Unpairs the remote signer, keeping any local-key identity untouched.
