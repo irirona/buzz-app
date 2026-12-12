@@ -28,7 +28,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
+      # Lean setup: official node/pnpm actions instead of the heavier Hermit bootstrap.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: pnpm/action-setup@v4
       - name: Install Rust target
         run: |
           version=$(rustc --version | cut -d' ' -f2)
@@ -75,7 +79,8 @@ jobs:
         with:
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
+      # Lean setup: pinned container image already has node; only pnpm is needed.
+      - uses: pnpm/action-setup@v4
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
       - name: Write build config
