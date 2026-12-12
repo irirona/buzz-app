@@ -16,7 +16,9 @@ path = "build_test.rs"
 
 [lib]
 name = "buzz_foundation_lib"
-crate-type = ["rlib"]
+# [android-spike] The mobile toolchain links this crate as a cdylib shared
+# object into the app package; desktop builds only use the rlib.
+crate-type = ["rlib", "cdylib"]
 
 [build-dependencies]
 dotenvy = "0.15"
