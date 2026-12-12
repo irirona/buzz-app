@@ -438,9 +438,14 @@ pub(crate) async fn huddle_window_open<R: tauri::Runtime>(
         retire(app, &id);
         return Err("This Huddle has ended".into());
     }
+    // [android-spike] set_always_on_top is desktop-only; mobile windows keep
+    // their default level.
+    #[cfg(not(target_os = "android"))]
     companion
         .set_always_on_top(raise == Raise::Ring)
         .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "android")]
+    let _ = (&companion, &raise);
     match raise {
         Raise::Ring => {
             // The builder already ordered a new window front without making it
@@ -452,6 +457,8 @@ pub(crate) async fn huddle_window_open<R: tauri::Runtime>(
             }
             if announces(showing) {
                 // Best effort: the ring sound and the floating window already announce it.
+                // [android-spike] No user-attention API on mobile.
+                #[cfg(not(target_os = "android"))]
                 let _ =
                     companion.request_user_attention(Some(tauri::UserAttentionType::Informational));
             }
