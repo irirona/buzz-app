@@ -85,11 +85,9 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 # [android-spike] rfd (desktop file/message dialogs) has no Android backend; its
 # build.rs panics on aarch64-android without a feature. Mobile declines dialogs.
 [target.'cfg(not(target_os = "android"))'.dependencies]
+# [android-spike] rfd (desktop dialogs) and arboard (desktop clipboard) have no
+# Android backends; the clipboard module is already cfg-gated out of mobile builds.
 rfd = { version = "0.18", default-features = false }
-
-# [android-spike] arboard (desktop clipboard) has no Android backend; the clipboard
-# module is already cfg-gated out of mobile builds.
-[target.'cfg(not(target_os = "android"))'.dependencies]
 arboard = { version = "3", features = ["wayland-data-control"] }
 
 [dev-dependencies]
