@@ -74,7 +74,7 @@ jobs:
         # tauri's debug APK is not distribution-signed (spike-only artifact).
         run: |
           mkdir -p "$RUNNER_TEMP"
-          node -e 'const fs=require("fs");fs.writeFileSync(process.env.RUNNER_TEMP+"/candidate.json",JSON.stringify({version:"1.0.1-irona.android.1",bundle:{createUpdaterArtifacts:false}}))'
+          node -e 'const fs=require("fs");fs.writeFileSync(process.env.RUNNER_TEMP+"/candidate.json",JSON.stringify({version:"1.0.1-irona.android.1",build:{beforeBuildCommand:"pnpm build"},bundle:{createUpdaterArtifacts:false}}))'
 
       - name: Build unsigned debug APK
         env:
