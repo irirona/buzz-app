@@ -78,7 +78,6 @@ nostr = { version = "=0.45.10", default-features = false, features = ["std", "ni
 dirs = "6"
 tempfile = "3"
 fs2 = "0.4"
-arboard = { version = "3", features = ["wayland-data-control"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 # 0.40: mesh-llm's log store requires it, and only one libsqlite3-sys may link sqlite3.
 rusqlite = { version = "0.40", features = ["bundled"] }
@@ -87,6 +86,11 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 # build.rs panics on aarch64-android without a feature. Mobile declines dialogs.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = { version = "0.18", default-features = false }
+
+# [android-spike] arboard (desktop clipboard) has no Android backend; the clipboard
+# module is already cfg-gated out of mobile builds.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+arboard = { version = "3", features = ["wayland-data-control"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
