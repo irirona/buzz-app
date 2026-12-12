@@ -106,6 +106,7 @@ jobs:
       - name: Build deb and AppImage
         run: pnpm tauri build --ci --no-sign --bundles deb,appimage --config "$RUNNER_TEMP/candidate.json" -- --locked
       - name: Repair AppImage and verify installers exist
+        shell: bash
         run: |
           images=(target/release/bundle/appimage/*.AppImage)
           debs=(target/release/bundle/deb/*.deb)
