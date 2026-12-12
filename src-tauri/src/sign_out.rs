@@ -565,11 +565,14 @@ fn pending_wipe(marker: &Path) -> std::io::Result<Option<bool>> {
 /// Shown when `boot` fails: no window opens, so nothing recreates wiped storage.
 pub(crate) fn exit_with(message: &str) -> ! {
     eprintln!("buzz: {message}");
-    rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Error)
-        .set_title("Buzz")
-        .set_description(message)
-        .show();
+    #[cfg(not(target_os = "android"))]
+    {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Buzz")
+            .set_description(message)
+            .show();
+    }
     std::process::exit(1)
 }
 
