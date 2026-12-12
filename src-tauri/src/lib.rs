@@ -16,7 +16,7 @@ use oauth_callback::OAuthCallbackHost;
 mod browser_permissions_tests;
 mod pairing;
 mod qr;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 mod quit_signal;
 mod seen;
 mod sharing;
@@ -55,8 +55,9 @@ mod mesh_compute;
 mod private_folder;
 use mesh_compute::MeshHost;
 mod identity;
-mod nip46;
+#[cfg(target_os = "macos")]
 mod native_mcp;
+mod nip46;
 mod nsec_backup;
 mod nsec_backup_choice;
 mod nsec_backup_config;
@@ -68,9 +69,8 @@ use nsec_backup::{
 use nsec_backup_choice::{nsec_backup_choice, nsec_backup_set_choice};
 mod agent_env;
 mod claude_key;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 mod cli_link;
-mod clipboard;
 mod input_mute;
 mod jev;
 mod keep_awake;
@@ -88,6 +88,10 @@ mod microphone;
 mod mouse_nav;
 #[cfg(target_os = "macos")]
 mod reshow;
+// [android-spike] arboard has no Android backend; the clipboard state,
+// command and shutdown path are desktop-only, gated below.
+#[cfg(not(target_os = "android"))]
+mod clipboard;
 #[cfg(any(target_os = "macos", test))]
 mod webkit_reaper;
 #[cfg(target_os = "macos")]
@@ -119,9 +123,9 @@ mod speech;
 mod system_clock;
 use identity::{
     identity_create, identity_export, identity_import, identity_import_legacy,
-    identity_legacy_available, identity_prepare_remote_agent_authorization, identity_restore,
+    identity_legacy_available, identity_prepare_remote_agent_authorization,
     identity_remote_connect_offer, identity_remote_pair_bunker, identity_remote_pair_nostrconnect,
-    identity_remote_parse_uri, identity_remote_status, identity_remote_unpair,
+    identity_remote_parse_uri, identity_remote_status, identity_remote_unpair, identity_restore,
     identity_sign_builderlab_binding, IdentityHost,
 };
 use relay::relay_agent_control;
@@ -138,6 +142,11 @@ use relay::{
     relay_workflow_runs,
 };
 use relay::{huddle_close, huddle_open, huddle_pcm, huddle_touch, Huddles};
+#[cfg(not(target_os = "android"))]
+#[path = "terminal/mod.rs"]
+mod terminal;
+#[cfg(target_os = "android")]
+#[path = "terminal_mobile.rs"]
 mod terminal;
 #[cfg(all(test, unix))]
 mod test_executable;
@@ -178,6 +187,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tauri::Manager as _;
 use tauri_plugin_dialog::DialogExt;
+// [android-spike] terminal_* commands and Terminals exist on every target:
+// desktop uses terminal/mod.rs (portable-pty PTYs); Android uses the
+// terminal_mobile.rs refusal stub (no PTY workspaces on Android).
 use terminal::{
     terminal_close, terminal_close_owner, terminal_create_owner, terminal_read, terminal_resize,
     terminal_spawn, terminal_write, Terminals,
@@ -898,6 +910,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         media_copy_image,
         media_lift_subject,
         subject_lift::media_lift_subject_supported,
+        #[cfg(not(target_os = "android"))]
         clipboard::clipboard_write_text,
         media_stream_base,
         get_os_idle_seconds,
@@ -1065,6 +1078,10 @@ fn register_spellcheck_default() {
     unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&defaults) };
 }
 
+// [android-spike] Mobile notes + identity/sign status stubs wired to the
+// NIP-46 backend (see mobile.rs). The entry point itself stays `run()`.
+#[cfg(target_os = "android")]
+mod mobile;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // One process-wide TLS provider before any client exists. Otherwise the
@@ -1076,6 +1093,7 @@ pub fn run() {
     register_spellcheck_default();
     let context = app_context();
     // Reject unsafe test launch settings before any identity or pending erase work.
+    #[cfg(target_os = "macos")]
     let native_mcp = native_mcp::plugin(
         context.config(),
         std::env::var_os("BUZZ_NATIVE_MCP_PORT"),
@@ -1085,6 +1103,8 @@ pub fn run() {
         eprintln!("Cannot enable native MCP: {message}");
         std::process::exit(1);
     });
+    #[cfg(not(target_os = "macos"))]
+    let native_mcp = None::<tauri::plugin::TauriPlugin<tauri::Wry>>;
     // A pending Sign out finishes before any window, webview storage, service or
     // identity read; if it can't, Buzz explains and exits without opening.
     let instance = sign_out::Paths::resolve(&context.config().identifier).map(|paths| {
@@ -1115,6 +1135,7 @@ pub fn run() {
     let identifier = context.config().identifier.clone();
     let buzz_version = context.package_info().version.to_string();
     let builder = tauri::Builder::default();
+    #[cfg(not(target_os = "android"))]
     let builder = if !tauri::is_dev() {
         // Single instance comes first, as its documentation requires. Its deep-link
         // feature forwards deep-link argv on Windows/Linux. macOS OS URLs reach
@@ -1127,6 +1148,8 @@ pub fn run() {
     } else {
         builder
     };
+    // [android-spike] single-instance is a desktop-only plugin; on Android the
+    // app is single-instance by construction.
     let builder = if let Some(plugin) = native_mcp {
         builder.plugin(plugin)
     } else {
@@ -1167,7 +1190,7 @@ pub fn run() {
                     })?;
                 }
             }
-            #[cfg(unix)]
+            #[cfg(all(unix, not(target_os = "android")))]
             quit_signal::install(app.handle());
             relay::set_user_agent(&app.package_info().version);
             relay::watch_refusals(app.handle().clone());
@@ -1196,7 +1219,7 @@ pub fn run() {
                     eprintln!("Could not remove old Buzz's CLI shortcut: {error}");
                 }
             }
-            #[cfg(unix)]
+            #[cfg(all(unix, not(target_os = "android")))]
             if let (Some(home), Ok(cli)) = (
                 dirs::home_dir(),
                 app.path()
@@ -1390,8 +1413,9 @@ pub fn run() {
         Some(instance) => builder.manage(instance),
         None => builder,
     };
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.manage(clipboard::Clipboard::default());
     builder
-        .manage(clipboard::Clipboard::default())
         .manage(update_channels::compiled_config())
         .manage(mesh_compute::identity(identity.clone()))
         .manage(MeshHost::default())
@@ -1568,6 +1592,7 @@ pub(crate) fn shut_down<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         .cancel_all(&app.state::<relay::Uploads>());
     #[cfg(target_os = "macos")]
     media_context_menu::discard_pending();
+    #[cfg(not(target_os = "android"))]
     app.state::<clipboard::Clipboard>().release();
     app.state::<HostProcesses>().shutdown();
     host_command::stop_login_shell_probe();
