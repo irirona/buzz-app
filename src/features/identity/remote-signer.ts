@@ -23,9 +23,10 @@ export interface PairResult {
 }
 
 export interface ConnectOfferResult {
+  /** The managed offer's handle; pass it back to complete the pairing. */
+  offerId: string;
+  /** The nostrconnect:// URI for the signer to scan. */
   uri: string;
-  /** For QR display only; the offer's key stays in host state until used. */
-  secret: string;
   relays: string[];
 }
 
@@ -55,10 +56,10 @@ export function connectOffer(relays?: string[]): Promise<ConnectOfferResult> {
 
 /** Completes the nostrconnect pairing after the signer accepted the offer. */
 export function pairNostrconnect(
-  secret: string,
+  offerId: string,
   relays: string[],
 ): Promise<PairResult> {
-  return invoke("identity_remote_pair_nostrconnect", { secret, relays });
+  return invoke("identity_remote_pair_nostrconnect", { offerId, relays });
 }
 
 /** Unpairs; any local-key identity is untouched. */

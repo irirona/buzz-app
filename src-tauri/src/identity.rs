@@ -28,6 +28,336 @@ const AMBIGUOUS: &str = "More than one saved identity matches in secure storage,
 
 // Batch-local conversation keys avoid repeating ECDH for every self-encrypted slot.
 // Callers enforce their encoded-payload budget before reaching this helper.
+fn decrypt_with_conversation(
+    conversation: &nip44::v2::ConversationKey,
+    content: &str,
+) -> Result<String> {
+    let payload = STANDARD
+        .decode(content)
+        .map_err(|_| "Invalid encrypted record")?;
+    // The low-level v2 decoder does not validate the version byte itself.
+    if payload.first() != Some(&2) {
+        return Err("Invalid encrypted record".into());
+    }
+    let bytes = nip44::v2::decrypt_to_bytes(conversation, &payload)
+        .map_err(|_| "Invalid encrypted record")?;
+    String::from_utf8(bytes).map_err(|_| "Invalid encrypted record".into())
+}
+
+// No Debug/Serialize: only deliberate export may return the secret to the main UI.
+/// The secret, and its public key derived once: socket frames and HTTP
+/// requests read it.
+struct Key(Zeroizing<[u8; 32]>, OnceLock<String>);
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EventTemplate {
+    pub created_at: u64,
+    pub kind: u16,
+    pub tags: Vec<Vec<String>>,
+    pub content: String,
+}
+
+impl Key {
+    fn sign(&self, event: EventTemplate) -> Result<serde_json::Value> {
+        self.sign_bounded(event, 64 * 1024)
+    }
+
+    fn sign_bounded(
+        &self,
+        event: EventTemplate,
+        max_event_bytes: usize,
+    ) -> Result<serde_json::Value> {
+        let pubkey = self.viewer()?;
+        let serialized = serde_json::to_vec(&serde_json::json!([
+            0,
+            pubkey,
+            event.created_at,
+            event.kind,
+            event.tags,
+            event.content
+        ]))
+        .map_err(|_| "Could not encode relay event")?;
+        if serialized.len() > max_event_bytes {
+            return Err("Relay event is too large".into());
+        }
+        let hash = Sha256::digest(serialized);
+        let signature = self.schnorr(&hash).ok_or("Could not sign relay event")?;
+        Ok(serde_json::json!({
+            "id": hex::encode(hash), "pubkey": pubkey,
+            "created_at": event.created_at, "kind": event.kind,
+            "tags": event.tags, "content": event.content, "sig": signature
+        }))
+    }
+    /// Unconditional NIP-OA owner attestation for exactly this agent key.
+    fn authorize(&self, agent: &str) -> Result<Vec<String>> {
+        let digest = Sha256::digest(format!("nostr:agent-auth:{agent}:"));
+        let signature = self
+            .schnorr(&digest)
+            .ok_or("Could not authorize the agent")?;
+        Ok(vec![
+            "auth".into(),
+            self.viewer()?,
+            String::new(),
+            signature,
+        ])
+    }
+    fn schnorr(&self, digest: &[u8]) -> Option<String> {
+        let mut secret = SecretKey::from_secret_bytes(*self.0).ok()?;
+        let mut pair = Keypair::from_secret_key(&secret);
+        secret.non_secure_erase();
+        let mut random = Zeroizing::new([0; 32]);
+        if getrandom::fill(random.as_mut()).is_err() {
+            pair.non_secure_erase();
+            return None;
+        }
+        let signature = schnorr::sign_with_aux_rand(digest, &pair, &random);
+        pair.non_secure_erase();
+        Some(signature.to_string())
+    }
+    fn parse(text: &str) -> Result<Self> {
+        let text = text.trim();
+        if text.len() != 63 || !(text.starts_with("nsec1") || text.starts_with("NSEC1")) {
+            return Err(INVALID.into());
+        }
+        let checked = CheckedHrpstring::new::<Bech32>(text).map_err(|_| INVALID)?;
+        let mut bytes = Zeroizing::new([0; 32]);
+        let mut values = checked.byte_iter();
+        for byte in bytes.iter_mut() {
+            *byte = values.next().ok_or(INVALID)?;
+        }
+        if values.next().is_some() {
+            return Err(INVALID.into());
+        }
+        let key = Self::new(bytes);
+        key.viewer()?;
+        Ok(key)
+    }
+    fn generate() -> Result<Self> {
+        loop {
+            let mut bytes = Zeroizing::new([0; 32]);
+            getrandom::fill(bytes.as_mut()).map_err(|_| "Could not create an identity")?;
+            let key = Self::new(bytes);
+            if key.viewer().is_ok() {
+                return Ok(key);
+            }
+        }
+    }
+    fn new(secret: Zeroizing<[u8; 32]>) -> Self {
+        Self(secret, OnceLock::new())
+    }
+    fn viewer(&self) -> Result<String> {
+        if let Some(public) = self.1.get() {
+            return Ok(public.clone());
+        }
+        let mut key = SecretKey::from_secret_bytes(*self.0).map_err(|_| INVALID)?;
+        let public = PublicKey::from_secret_key(&key)
+            .x_only_public_key()
+            .0
+            .to_string();
+        key.non_secure_erase();
+        Ok(self.1.get_or_init(|| public).clone())
+    }
+    fn nsec(&self) -> Result<String> {
+        bech32::encode::<Bech32>(Hrp::parse("nsec").map_err(|_| INVALID)?, self.0.as_ref())
+            .map_err(|_| "Could not encode your private key".into())
+    }
+}
+
+trait Store: Send + Sync {
+    fn read(&self) -> Result<Option<Zeroizing<Vec<u8>>>>;
+    fn add(&self, value: &[u8]) -> Result<()>;
+    /// The key installed old Buzz saved, read-only, after the person asks for it.
+    fn legacy(&self) -> std::result::Result<Zeroizing<String>, LegacyHumanError>;
+    /// Only Sign out may call this, from the next launch; an absent item is success.
+    fn delete(&self) -> Result<()>;
+    /// The key saved under its service from before 1.0, which reads copy.
+    fn previous(&self) -> Result<Option<Zeroizing<Vec<u8>>>>;
+    /// Sign out removes the key under both services; an absent item is success.
+    fn delete_previous(&self) -> Result<()>;
+    /// The key under this build's own service, which Sign out removes. It differs
+    /// from `read` only when `just desktop me` signs in with the release key.
+    fn own(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        self.read()
+    }
+}
+struct OsStore;
+#[cfg(not(test))]
+fn read_saved(
+    read: fn() -> std::result::Result<Zeroizing<Vec<u8>>, credentials::Error>,
+) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    match read() {
+        Ok(value) => Ok(Some(value)),
+        Err(credentials::Error::Absent) => Ok(None),
+        Err(credentials::Error::Denied) => Err("Secure storage access was denied. Allow access and retry; nothing was changed.".into()),
+        Err(credentials::Error::Busy) => Err("Another Buzz app is accessing secure storage. Retry shortly.".into()),
+        Err(credentials::Error::Corrupt) => Err(MALFORMED.into()),
+        Err(credentials::Error::Ambiguous) => Err(AMBIGUOUS.into()),
+        Err(_) => Err("Your identity could not be accessed in secure storage. Unlock your credential store and retry without changing keys.".into()),
+    }
+}
+#[cfg(not(test))]
+fn read_legacy() -> std::result::Result<Zeroizing<String>, LegacyHumanError> {
+    buzz_agent_controller::PlatformCredentials::default()
+        .read_legacy_human(buzz_agent_controller::LegacySource::Installed)
+}
+#[cfg(all(target_os = "macos", not(test)))]
+mod platform {
+    use super::*;
+    fn error(error: credentials::Error) -> String {
+        match error {
+            credentials::Error::Occupied => {
+                "An identity is already saved; nothing was overwritten. Restart to restore it."
+            }
+            credentials::Error::Denied => {
+                "Keychain access was denied. Allow access and retry; no identity was created."
+            }
+            _ => "Your identity could not be accessed in Keychain. Retry without changing keys.",
+        }
+        .into()
+    }
+    impl Store for OsStore {
+        fn read(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+            read_saved(credentials::read_human)
+        }
+        fn own(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+            read_saved(credentials::read_own_human)
+        }
+        fn previous(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+            read_saved(credentials::read_previous_human)
+        }
+        fn legacy(&self) -> std::result::Result<Zeroizing<String>, LegacyHumanError> {
+            read_legacy()
+        }
+        fn add(&self, value: &[u8]) -> Result<()> {
+            credentials::add(
+                credentials::HUMAN_SERVICE,
+                credentials::HUMAN_ACCOUNT,
+                value,
+            )
+            .map_err(error)
+        }
+        fn delete(&self) -> Result<()> {
+            delete(credentials::HUMAN_SERVICE)
+        }
+        fn delete_previous(&self) -> Result<()> {
+            delete(credentials::PREVIOUS_HUMAN_SERVICE)
+        }
+    }
+    // Under the lock reads copy under, confirmed gone.
+    fn delete(service: &str) -> Result<()> {
+        match credentials::delete(service, credentials::HUMAN_ACCOUNT) {
+            Ok(()) | Err(credentials::Error::Absent) => Ok(()),
+            Err(credentials::Error::Busy) => {
+                Err("Another Buzz app is accessing secure storage. Retry shortly.".into())
+            }
+            Err(credentials::Error::Denied) => Err(
+                "Keychain access was denied. Allow access and open Buzz again to finish signing out."
+                    .into(),
+            ),
+            Err(_) => Err(
+                "Your identity could not be accessed in Keychain. Retry without changing keys."
+                    .into(),
+            ),
+        }
+    }
+}
+#[cfg(all(any(target_os = "windows", target_os = "linux"), not(test)))]
+mod keyring_platform {
+    use super::*;
+    use buzz_credential_store::Error;
+    fn error(error: Error) -> String {
+        match error {
+            Error::Occupied => "An identity is already saved; nothing was overwritten. Restart to restore it.",
+            Error::Denied => "Secure storage access was denied. Allow access and retry; no identity was created.",
+            Error::Busy => "Another Buzz app is accessing secure storage. Retry shortly.",
+            Error::Corrupt => MALFORMED,
+            Error::Ambiguous => AMBIGUOUS,
+            _ => "Your identity could not be accessed in secure storage. Unlock your credential store and retry without changing keys.",
+        }.into()
+    }
+    impl Store for OsStore {
+        fn read(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+            read_saved(credentials::read_human)
+        }
+        fn own(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+            read_saved(credentials::read_own_human)
+        }
+        fn previous(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+            read_saved(credentials::read_previous_human)
+        }
+        fn legacy(&self) -> std::result::Result<Zeroizing<String>, LegacyHumanError> {
+            read_legacy()
+        }
+        fn add(&self, value: &[u8]) -> Result<()> {
+            credentials::add(
+                credentials::HUMAN_SERVICE,
+                credentials::HUMAN_ACCOUNT,
+                value,
+            )
+            .map_err(error)
+        }
+        fn delete(&self) -> Result<()> {
+            delete(credentials::HUMAN_SERVICE)
+        }
+        fn delete_previous(&self) -> Result<()> {
+            delete(credentials::PREVIOUS_HUMAN_SERVICE)
+        }
+    }
+    fn delete(service: &str) -> Result<()> {
+        match credentials::delete(service, credentials::HUMAN_ACCOUNT) {
+            Ok(()) | Err(Error::Absent) => Ok(()),
+            Err(e) => Err(error(e)),
+        }
+    }
+}
+// Native tests cannot touch an OS credential store, even via the default host.
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "windows", target_os = "linux")),
+    test
+))]
+impl Store for OsStore {
+    fn read(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        Err("Secure identity storage is not available on this platform yet".into())
+    }
+    fn add(&self, _: &[u8]) -> Result<()> {
+        Err("Secure identity storage is not available on this platform yet".into())
+    }
+    fn legacy(&self) -> std::result::Result<Zeroizing<String>, LegacyHumanError> {
+        Err(LegacyHumanError {
+            message: "Secure identity storage is not available on this platform yet".into(),
+            transient: false,
+        })
+    }
+    fn delete(&self) -> Result<()> {
+        Err("Secure identity storage is not available on this platform yet".into())
+    }
+    fn previous(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        Err("Secure identity storage is not available on this platform yet".into())
+    }
+    fn delete_previous(&self) -> Result<()> {
+        Err("Secure identity storage is not available on this platform yet".into())
+    }
+}
+
+/// Delete the saved human key under both services and confirm fresh reads find
+/// nothing. The previous item goes first: reads copy it while the current one is absent.
+fn remove_key(store: &dyn Store) -> Result<()> {
+    store.delete_previous()?;
+    store.delete()?;
+    match (store.own()?, store.previous()?) {
+        (None, None) => Ok(()),
+        _ => Err("Your key is still saved in secure storage".into()),
+    }
+}
+/// Sign out's next-launch step; never reachable from the webview.
+pub(crate) fn remove_saved_key() -> Result<()> {
+    remove_key(&OsStore)
+}
+/// Delete only the current key, after an older build signed out of the previous one.
+pub(crate) fn remove_current_key() -> Result<()> {
+    OsStore.delete()
+}
 
 #[derive(Default)]
 enum State {
@@ -155,9 +485,9 @@ impl Identity {
         self.state = State::Closed;
         self.legacy = None;
     }
-    /// Reads the saved remote pairing into memory, once per call batch; an
-    /// absent pairing stays `None` and secure-storage errors never block the
-    /// local path.
+    /// Reads the saved remote pairing into memory when there is no local key;
+    /// an absent pairing stays `None` and secure-storage errors never
+    /// block the local path.
     fn pair_remote(&mut self) {
         if self.remote.is_none() && matches!(self.state, State::Missing) {
             self.remote = crate::nip46::read_saved_pairing().ok().flatten();
@@ -750,12 +1080,13 @@ fn validate_follow_payload(payload: &serde_json::Value) -> Result<()> {
 #[derive(Clone)]
 pub struct IdentityHost(Arc<Mutex<Identity>>, Arc<crate::nip46::Offers>);
 impl IdentityHost {
-    /// The nostrconnect pairing offers managed between the offer and the
+    /// The nostrconnect pairing offers managed between the offer and its
     /// completion step.
     pub(crate) fn remote_offers(&self) -> &crate::nip46::Offers {
         &self.1
     }
-
+}
+impl IdentityHost {
     #[cfg(test)]
     pub(crate) fn fixture() -> Self {
         Self::fixture_in(State::Ready(Key::new(Zeroizing::new([1; 32]))))
@@ -1250,21 +1581,20 @@ impl IdentityHost {
 
     /// The one signing gate: a local key signs as before; only when no local
     /// key exists and a remote NIP-46 signer is paired does the request go to
-    /// that signer instead. The two paths are mutually exclusive.
-    async fn route_sign(&self, event: EventTemplate, max_event_bytes: usize) -> Result<serde_json::Value> {
-        let local = {
-            let host = self.clone();
-            with_identity(host, move |identity| identity.restore().map(|viewer| viewer.map(|_| ())))
-                .await?;
-            let host = self.clone();
-            with_identity(host, move |identity| {
-                Ok(match &identity.state {
-                    State::Ready(_) => true,
-                    _ => false,
-                })
-            })
-            .await?
-        };
+    /// that signer instead. The two paths are mutually exclusive. The
+    /// serialized-size bound travels with the request and is enforced on the
+    /// local path exactly as before; the remote path bounds its template.
+    async fn route_sign(
+        &self,
+        event: EventTemplate,
+        max_event_bytes: usize,
+    ) -> Result<serde_json::Value> {
+        let host = self.clone();
+        let local = with_identity(host, move |identity| {
+            identity.restore()?;
+            Ok(matches!(&identity.state, State::Ready(_)))
+        })
+        .await?;
         if local {
             return with_identity(self.clone(), move |identity| {
                 match &identity.state {
@@ -1275,28 +1605,24 @@ impl IdentityHost {
             .await;
         }
         let host = self.clone();
-        let pairing = with_identity(host, |identity| {
+        let pair_and_bound = with_identity(host, move |identity| {
+            let bound = max_event_bytes;
             identity.pair_remote();
-            identity
+            let remote = identity
                 .remote
                 .as_ref()
-                .map(|pairing| crate::nip46::Pairing::from_parts(
-                    pairing.peer.clone(),
-                    pairing.secret.to_string(),
-                    pairing.relays.clone(),
-                ))
-                .transpose()
-                .map_err(|reason| format!("{reason}; unpair and pair again"))
-                .and_then(|pairing| pairing.ok_or_else(|| "Set up your identity first".to_string()))
+                .ok_or("Set up your identity first")?;
+            crate::nip46::Pairing::from_parts(
+                remote.peer.clone(),
+                remote.secret.to_string(),
+                remote.relays.clone(),
+            )
+            .map(|pairing| (pairing, bound))
+            .map_err(|reason| format!("{reason}; unpair and pair again"))
         })
         .await?;
-        crate::nip46::sign_remote(
-            &pairing,
-            event.kind,
-            event.tags,
-            event.content,
-        )
-        .await
+        let (pairing, bound) = pair_and_bound;
+        crate::nip46::sign_remote(&pairing, event.kind, event.tags, event.content, bound).await
     }
 
     /// Prepares a NIP-OA proof for one agent key; the owner must be this identity.
@@ -1358,7 +1684,6 @@ async fn with_identity<T: Send + 'static>(
     .await
     .map_err(|_| "Identity operation could not complete")?
 }
-
 // ─── Remote NIP-46 signer commands (additive; local-key commands untouched) ──
 
 /// Parses a pasted pairing URI without touching storage, so setup can show
@@ -1387,8 +1712,8 @@ pub async fn identity_remote_status(
     let pairing = crate::nip46::read_saved_pairing();
     Ok(serde_json::json!({
         "localKey": local,
-        "paired": pairing.is_ok() && pairing.as_ref().ok().is_some_and(|p| p.is_some()),
-        "peer": pairing.ok().flatten().map(|p| p.peer).unwrap_or_default(),
+        "paired": pairing.as_ref().map(|value| value.is_some()).unwrap_or(false),
+        "peer": pairing.ok().flatten().map(|value| value.peer).unwrap_or_default(),
         "relays": crate::nip46::Pairing::default_relays(),
     }))
 }
@@ -1424,9 +1749,10 @@ pub async fn identity_remote_pair_bunker(
     Ok(serde_json::json!({"peer": key, "relays": relays}))
 }
 
-/// Publishes a `nostrconnect://` advertising URI for our own signer to scan.
+/// Produces a `nostrconnect://` advertising URI for our own signer to scan.
 /// The secret is generated here and never leaves the device except inside
-/// the encrypted `connect` exchange; whoever answers must echo it.
+/// the encrypted `connect` exchange; the offer is looked up by id when the
+/// pairing completes and expires if never used.
 #[tauri::command]
 pub async fn identity_remote_connect_offer(
     host: tauri::State<'_, IdentityHost>,
@@ -1434,36 +1760,27 @@ pub async fn identity_remote_connect_offer(
 ) -> Result<serde_json::Value> {
     host.require_missing().await?;
     let relays = relays.unwrap_or_else(crate::nip46::Pairing::default_relays);
-    crate::nip46::Pairing::validate_relays(&relays)?;
-    let offer = crate::nip46::ConnectOffer::generate(&relays)?;
-    let secret = offer.secret.clone();
-    let uri = offer.uri.clone();
-    // The offer (its ephemeral key) moves into managed state here; the URI
-    // and token are returned for display.
-    host.remote_offers().insert(offer);
+    crate::nip46::validate_relays(&relays)?;
+    let (offer_id, uri) = host.remote_offers().offer(&relays)?;
     Ok(serde_json::json!({
+        "offerId": offer_id,
         "uri": uri,
-        "secret": secret, // for QR display only; the offer key stays in managed state
         "relays": relays,
     }))
 }
 
 /// Completes a `nostrconnect` pairing: waits for the signer's `connect`
 /// request encrypted to the offer's key, checks the secret token, answers an
-/// encrypted `ack`, asks `get_public_key`, and saves the pairing. The offer's
+/// encrypted ack, asks `get_public_key`, and saves the pairing. The offer's
 /// ephemeral key is consumed here; a dropped offer simply expires.
 #[tauri::command]
 pub async fn identity_remote_pair_nostrconnect(
     host: tauri::State<'_, IdentityHost>,
-    secret: String,
+    offer_id: String,
     relays: Vec<String>,
 ) -> Result<serde_json::Value> {
-    host.require_missing().await?;
-    if secret.is_empty() || secret.len() > 128 {
-        return Err("The nostrconnect offer is invalid".into());
-    }
-    crate::nip46::Pairing::validate_relays(&relays)?;
-    let Some(keys) = host.remote_offers().take(&secret) else {
+    crate::nip46::validate_relays(&relays)?;
+    let Some((secret, keys)) = host.remote_offers().take(&offer_id) else {
         return Err("This pairing offer expired; start the pairing again".into());
     };
     let (session, transport) =
@@ -1479,6 +1796,7 @@ pub async fn identity_remote_pair_nostrconnect(
 pub async fn identity_remote_unpair() -> Result<()> {
     crate::nip46::write_saved_pairing(None)
 }
+
 /// Prepares an unconditional NIP-OA proof; the caller submits it to the remote agent service.
 #[tauri::command]
 pub async fn identity_prepare_remote_agent_authorization(

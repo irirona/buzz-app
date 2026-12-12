@@ -253,21 +253,42 @@ pub(crate) fn validate_relays(relays: &[String]) -> Result<()> {
 
 /// Offer keys live between the two pairing steps only: generate, show the QR,
 /// complete or drop. The offer is looked up here by secret token.
+/// One managed offer: the id the QR flow uses, the secret token, and the
+/// ephemeral key. The secret never crosses back to the webview after the
+/// offer is made; the signer proves it in the encrypted connect exchange.
+struct ManagedOffer {
+    secret: String,
+    keys: Keys,
+}
+
 #[derive(Default)]
-pub(crate) struct Offers(Mutex<HashMap<String, Keys>>);
+pub(crate) struct Offers(Mutex<HashMap<String, ManagedOffer>>);
 
 impl Offers {
-    pub(crate) fn insert(&self, offer: ConnectOffer) {
+    /// Generates an offer under a fresh random id and returns (id, uri).
+    pub(crate) fn offer(&self, relays: &[String]) -> Result<(String, String)> {
+        let mut id_bytes = [0u8; 16];
+        getrandom::fill(&mut id_bytes)
+            .map_err(|_| "Could not create the pairing offer".to_string())?;
+        let id = hex::encode(id_bytes);
+        let offer = ConnectOffer::generate(relays)?;
+        let uri = offer.uri.clone();
         self.0
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .insert(offer.secret, offer.keys);
+            .insert(id.clone(), ManagedOffer {
+                secret: offer.secret,
+                keys: offer.keys,
+            });
+        Ok((id, uri))
     }
-    pub(crate) fn take(&self, secret: &str) -> Option<Keys> {
+    /// Consumes the offer: returns (secret, ephemeral key).
+    pub(crate) fn take(&self, offer_id: &str) -> Option<(String, Keys)> {
         self.0
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .remove(secret)
+            .remove(offer_id)
+            .map(|managed| (managed.secret, managed.keys))
     }
 }
 
@@ -429,6 +450,7 @@ pub(crate) async fn sign_remote(
     kind: u16,
     tags: Vec<Vec<String>>,
     content: String,
+    max_bytes: usize,
 ) -> Result<serde_json::Value> {
     let template = serde_json::json!({
         "pubkey": pairing.peer,
@@ -441,7 +463,7 @@ pub(crate) async fn sign_remote(
     let session = Session::new(&pairing.peer, &pairing.secret)?;
     session.handshake(&transport, None).await?;
     session
-        .sign_event(&transport, template, MAX_TEMPLATE_BYTES)
+        .sign_event(&transport, template, max_bytes)
         .await
 }
 
@@ -1250,10 +1272,19 @@ mod tests {
                 relays: relays.clone()
             }
         );
+        // Offers are managed by generated id now; the URI/secret round trip
+        // above still proves the nostrconnect shape end to end.
         let offers = Offers::default();
-        offers.insert(offer);
-        assert!(offers.take("s3cret").is_some());
-        assert!(offers.take("s3cret").is_none());
+        let (offer_id, uri) = offers.offer(&relays).expect("offer");
+        let parsed = PairingUri::parse(&uri).expect("parses");
+        assert_eq!(
+            parsed,
+            PairingUri::NostrConnect {
+                relays: relays.clone()
+            }
+        );
+        assert!(offers.take(&offer_id).is_some());
+        assert!(offers.take(&offer_id).is_none());
     }
 
     #[tokio::test]
