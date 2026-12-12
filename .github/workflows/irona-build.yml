@@ -79,6 +79,12 @@ jobs:
         with:
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      # Lean setup: the pinned container has no Rust; install stable minimal.
+      - name: Install Rust
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       # Lean setup: official node action (the pinned container ships no node).
       - uses: actions/setup-node@v4
         with:
