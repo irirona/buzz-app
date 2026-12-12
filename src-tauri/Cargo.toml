@@ -76,13 +76,17 @@ getrandom = "0.4"
 zeroize = "1.9"
 nostr = { version = "=0.45.10", default-features = false, features = ["std", "nip44", "os-rng"] }
 dirs = "6"
-rfd = { version = "0.18", default-features = false }
 tempfile = "3"
 fs2 = "0.4"
 arboard = { version = "3", features = ["wayland-data-control"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 # 0.40: mesh-llm's log store requires it, and only one libsqlite3-sys may link sqlite3.
 rusqlite = { version = "0.40", features = ["bundled"] }
+
+# [android-spike] rfd (desktop file/message dialogs) has no Android backend; its
+# build.rs panics on aarch64-android without a feature. Mobile declines dialogs.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rfd = { version = "0.18", default-features = false }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
