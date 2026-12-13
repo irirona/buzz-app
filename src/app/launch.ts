@@ -3,6 +3,11 @@ const CYCLE_MS = 1760;
 const FADE_MS = 220;
 // A saved workspace stays usable if its live refresh stalls.
 const SETTLING_BUDGET_MS = CYCLE_MS * 2;
+// [android-spike] A boot command can hang on mobile and leave a "required"
+// gate standing forever, so the launch mark hides a dead app. The watchdog
+// drops the mark once the gate has outlived this budget, showing whatever
+// stopped the boot (the identity error page, then the recovery screen).
+const LAUNCH_WATCHDOG_MS = 8000;
 
 let ready = false;
 let leaving = false;
@@ -13,8 +18,42 @@ let observer: MutationObserver | undefined;
 let contentReady = false;
 let bypassPending = false;
 let revision = 0;
+let watchdogTimer: number | undefined;
+let watchdogFired = false;
 const fallbackStartedAt = performance.now();
 const listeners = new Set<() => void>();
+
+// [android-spike] Only the Tauri webview on Android arms the watch: a desktop
+// webview has "Win"/"Mac" or a plain "Linux" user agent, and the pure web app
+// has no Tauri IPC at all. (Android's `navigator.platform` is just
+// "Linux armv8l", so the user agent has to decide.)
+function androidHost() {
+  const internals = (window as { __TAURI_INTERNALS__?: unknown })
+    .__TAURI_INTERNALS__;
+  return !!internals && /Android/i.test(navigator.userAgent);
+}
+
+function armWatchdog() {
+  if (watchdogFired || watchdogTimer !== undefined || !androidHost()) return;
+  watchdogTimer = window.setTimeout(androidWatchdog, Math.max(0, LAUNCH_WATCHDOG_MS - (performance.now() - startedAt())));
+}
+
+// Falls through to the normal fade path: the gate element is left in the DOM
+// (it stands for an app that may still mount under it), and the launch mark
+// leaves with a complete cycle — except with reduced motion or a failed mark.
+function androidWatchdog() {
+  watchdogTimer = undefined;
+  if (watchdogFired || !document.getElementById("buzz-launch")) return;
+  const pending = document.querySelectorAll(
+    '#root [data-buzz-launch-pending="required"]',
+  ).length;
+  if (!pending) return; // Boot went on; the watchdog never needed to fire.
+  watchdogFired = true;
+  console.error(
+    "Buzz launch gate " + pending + " never cleared; dismissing the launch mark",
+  );
+  syncContent();
+}
 
 declare global {
   interface Window {
@@ -72,7 +111,7 @@ function startedAt() {
 }
 
 function hasPendingContent() {
-  if (bypassPending) return false;
+  if (bypassPending || watchdogFired) return false;
   if (document.querySelector('#root [data-buzz-launch-pending="required"]'))
     return true;
   return (
@@ -167,6 +206,7 @@ function schedule() {
 }
 
 function syncContent() {
+  armWatchdog();
   const next = ready && !hasPendingContent();
   if (
     !next &&

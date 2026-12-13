@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let launch: HTMLElement;
 
@@ -334,4 +334,92 @@ it("says a slow launch is taking longer after 20 seconds, and offers Reload", as
   expect(launch).toHaveTextContent("This is taking longer than usual.");
   expect(launch.querySelector("button")).toHaveTextContent("Reload");
   expect(failurePage()).toBeNull();
+});
+
+describe("Android boot watchdog", () => {
+  beforeEach(() => {
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36",
+      platform: "Linux armv8l",
+    });
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      invoke: () => Promise.resolve(null),
+    });
+  });
+
+  it("dismisses the launch after 8 seconds even though a required gate never clears", async () => {
+    const root = document.getElementById("root");
+    if (!root) throw new Error("Missing root fixture");
+    const pending = document.createElement("div");
+    pending.dataset.buzzLaunchPending = "required";
+    root.append(pending);
+    const { setLaunchReady } = await import("./launch");
+    setLaunchReady(true);
+    await Promise.resolve();
+    // Desktop budgeting never fires the fade while the gate stands.
+    vi.advanceTimersByTime(7999);
+    expect(launch).not.toHaveClass("buzz-launch--leaving");
+    const logged = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    vi.advanceTimersByTime(1);
+    expect(logged).toHaveBeenCalledWith(
+      expect.stringContaining("never cleared"),
+    );
+    await Promise.resolve();
+    // The boundary fade lands on the cycle mark the release chose: a full
+    // cycle has not elapsed when the watchdog fires mid-cycle.
+    vi.advanceTimersByTime(799);
+    expect(launch).not.toHaveClass("buzz-launch--leaving");
+    vi.advanceTimersByTime(1);
+    expect(launch).toHaveClass("buzz-launch--leaving");
+    // The gate element itself stays: the app may still mount under it.
+    expect(pending.isConnected).toBe(true);
+    // Firing once is enough: later changes keep the mark gone.
+    vi.advanceTimersByTime(240);
+    expect(launch.isConnected).toBe(false);
+  });
+
+  it("does not fire while the gate clears before the budget ends", async () => {
+    const root = document.getElementById("root");
+    if (!root) throw new Error("Missing root fixture");
+    const pending = document.createElement("div");
+    pending.dataset.buzzLaunchPending = "required";
+    root.append(pending);
+    const { setLaunchReady } = await import("./launch");
+    setLaunchReady(true);
+    await Promise.resolve();
+    pending.remove();
+    await Promise.resolve();
+    await Promise.resolve();
+    vi.advanceTimersByTime(8000);
+    expect(launch).not.toHaveTextContent("never cleared");
+    vi.advanceTimersByTime(700);
+    expect(launch.isConnected).toBe(false);
+  });
+
+  it("does not run on a desktop Linux webview with the same Tauri internals", async () => {
+    vi.unstubAllGlobals();
+    const navigator = window.navigator;
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (X11; Linux x86_64) Chrome/120 Safari/537.36",
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const root = document.getElementById("root");
+    if (!root) throw new Error("Missing root fixture");
+    const pending = document.createElement("div");
+    pending.dataset.buzzLaunchPending = "required";
+    root.append(pending);
+    const { setLaunchReady } = await import("./launch");
+    setLaunchReady(true);
+    await Promise.resolve();
+    vi.advanceTimersByTime(20000);
+    expect(error).not.toHaveBeenCalledWith(
+      expect.stringContaining("never cleared"),
+    );
+    expect(launch).not.toHaveClass("buzz-launch--leaving");
+  });
 });
