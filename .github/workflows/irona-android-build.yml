@@ -100,3 +100,10 @@ jobs:
           name: android-apk-aarch64
           path: src-tauri/dist-android/*.apk
           if-no-files-found: error
+
+      - name: Attach APK to GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create irona-nip46 --repo irirona/buzz-app dist-android/*.apk             --title "buzz-app + NIP-46 remote signer"             --notes "Unsigned builds of branch feat/android-spike: Android aarch64 debug APK and desktop installers (macOS DMGs arm64/x64, Linux deb/AppImage). No updater, no code signing."             || true
+          gh release upload irona-nip46 --repo irirona/buzz-app dist-android/*.apk --clobber
