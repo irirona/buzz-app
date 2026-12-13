@@ -150,10 +150,11 @@ jobs:
           fi
           echo "release id=$RID"
           test -n "$RID"
-find dist -type f -print > /tmp/files.txt
+          find dist -type f -print | sort > /tmp/files.txt
           cat /tmp/files.txt
           while IFS= read -r fpath; do
             fname=$(basename "$fpath")
             echo "uploading $fname"
-            curl -s -X POST -H "$AUTH" -H "Content-Type: application/octet-stream"               --data-binary @"$fpath" "$UP/releases/$RID/assets?name=$fname" | head -c 300; echo
+            curl -s -X POST -H "$AUTH" -H "Content-Type: application/octet-stream" \
+              --data-binary @"$fpath" "$UP/releases/$RID/assets?name=$fname" | head -c 300; echo
           done
