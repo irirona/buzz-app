@@ -1,0 +1,102 @@
+name: Irona fork Android spike build
+
+# Self-contained fork workflow, in the spirit of irona-build.yml: an UNSIGNED
+# debug APK (aarch64 arm64-v8a) from the feat/android-spike scaffold. The
+# Android core in this spike is the NIP-46 remote-signer login path (pairing,
+# relay signing) plus the shared pure-Rust relay code; PTY workspaces, plugin
+# hosts, native MCP, mesh compute and clipboard stay desktop-only (gated in
+# src-tauri/src/lib.rs / Cargo.toml). This is a feasibility spike: it has not
+# been run yet and the first passes will require fixing mobile-compile fallout
+# (see /tmp/buzz-android-spike/REPORT.md for the triage list).
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/android-spike]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  android:
+    name: Android debug APK (unsigned)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain and Android targets
+        run: |
+          version=$(rustc --version | cut -d' ' -f2)
+          rustup toolchain install "$version" --profile minimal \
+            --target aarch64-linux-android
+          echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: pnpm/action-setup@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK and NDK
+        # Command-line-tools only: no emulator, no system images. Matches what
+        # cargo tauri android needs on a headless runner.
+        run: |
+          sdk_root="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          yes | "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$sdk_root/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;27.0.12077973"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$sdk_root/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$sdk_root/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "TAURI_ANDROID_NDK_HOME=$sdk_root/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+      - name: Install tauri-cli
+        # tauri-cli 2.x provides `cargo tauri android build` (vite-style glue
+        # around Cargo for the Android targets and the Gradle packaging step).
+        run: cargo install tauri-cli --version '^2' --locked
+
+      - name: Init the Android project (gen-app + Gradle glue)
+        # Idempotent enough for CI: generates src-tauri/gen/android on first
+        # run only (the spike does not commit the gen/ directory).
+        run: |
+          pnpm install --frozen-lockfile
+          cargo tauri android init
+        working-directory: src-tauri
+
+      - name: Write build config
+        # Same shape as irona-build.yml's candidate: skip updater artifacts;
+        # tauri's debug APK is not distribution-signed (spike-only artifact).
+        run: |
+          mkdir -p "$RUNNER_TEMP"
+          node -e 'const fs=require("fs");fs.writeFileSync(process.env.RUNNER_TEMP+"/candidate.json",JSON.stringify({version:"1.0.1-irona.android.1",build:{beforeBuildCommand:"pnpm build"},bundle:{createUpdaterArtifacts:false}}))'
+
+      - name: Build unsigned debug APK
+        env:
+          NDK_HOME: ${{ env.NDK_HOME }}
+        run: |
+          cargo tauri android build --target aarch64 --debug \
+            --config "$RUNNER_TEMP/candidate.json"
+        working-directory: src-tauri
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p dist-android
+          find . -path '*gen/android*' -name '*.apk' -print -exec cp {} dist-android/ \;
+        working-directory: src-tauri
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk-aarch64
+          path: src-tauri/dist-android/*.apk
+          if-no-files-found: error

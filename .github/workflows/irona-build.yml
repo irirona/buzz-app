@@ -1,0 +1,143 @@
+name: Irona fork desktop builds
+
+# Self-contained fork workflow: unsigned macOS DMGs (arm64 + x64) and Linux
+# deb/AppImage, attached to the irona-nip46 GitHub Release.
+on:
+  push:
+    branches: [feat/nip46-remote-signer]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    name: macOS DMG (${{ matrix.lipo }})
+    runs-on: macos-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, lipo: arm64 }
+          - { target: x86_64-apple-darwin, lipo: x64 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Lean setup: official node/pnpm actions instead of the heavier Hermit bootstrap.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: pnpm/action-setup@v4
+      - name: Install Rust target
+        run: |
+          version=$(rustc --version | cut -d' ' -f2)
+          rustup toolchain install "$version" --profile minimal --target ${{ matrix.target }}
+          echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Write build config
+        run: |
+          mkdir -p "$RUNNER_TEMP"
+          node -e 'const fs=require("fs");fs.writeFileSync(process.env.RUNNER_TEMP+"/candidate.json",JSON.stringify({version:"1.0.1-irona.1",bundle:{createUpdaterArtifacts:false}}))'
+      - name: Build unsigned app and DMG
+        env:
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
+          TARGET: ${{ matrix.target }}
+        run: |
+          rm -rf "target/$TARGET/release/bundle"
+          pnpm tauri build --ci --no-sign --bundles dmg --target "$TARGET" --config "$RUNNER_TEMP/candidate.json" -- --locked
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg-${{ matrix.lipo }}
+          path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  linux:
+    name: Linux x64 installers
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    timeout-minutes: 120
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+    steps:
+      - name: Install build and packaging dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl desktop-file-utils file git \
+            libasound2-dev libayatana-appindicator3-dev libgtk-3-dev librsvg2-dev \
+            libopus-dev libssl-dev libwebkit2gtk-4.1-dev libxdo-dev patchelf pkg-config \
+            squashfs-tools wget xdg-utils zstd cmake ninja-build
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      # Lean setup: the pinned container has no Rust; install stable minimal.
+      - name: Install Rust
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      # Lean setup: official node action (the pinned container ships no node).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: pnpm/action-setup@v4
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Write build config
+        run: node -e 'const fs=require("fs");fs.writeFileSync(process.env.RUNNER_TEMP+"/candidate.json",JSON.stringify({version:"1.0.1-irona.1",bundle:{createUpdaterArtifacts:false}}))'
+      - name: Install pinned AppImage repacking tools
+        run: |
+          wget -q -O /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          echo 'ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  /tmp/appimagetool' | sha256sum -c
+          install -m 755 /tmp/appimagetool /usr/local/bin/appimagetool
+          wget -q -O /tmp/appimage-runtime https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          echo '2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  /tmp/appimage-runtime' | sha256sum -c
+          install -D -m 644 /tmp/appimage-runtime /usr/local/lib/appimage-runtime
+          echo 'APPIMAGETOOL_RUNTIME_FILE=/usr/local/lib/appimage-runtime' >> "$GITHUB_ENV"
+      - name: Build deb and AppImage
+        run: pnpm tauri build --ci --no-sign --bundles deb,appimage --config "$RUNNER_TEMP/candidate.json" -- --locked
+      - name: Repair AppImage and verify installers exist
+        shell: bash
+        run: |
+          images=(target/release/bundle/appimage/*.AppImage)
+          debs=(target/release/bundle/deb/*.deb)
+          test "${#images[@]}" -eq 1 && test "${#debs[@]}" -eq 1
+          bash scripts/fix-appimage.sh "${images[0]}"
+          test -f "${debs[0]}" && test -f "${images[0]}"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-installers
+          path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+
+  release:
+    name: Attach installers to GitHub release
+    needs: [macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist
+      - name: Attach to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create irona-nip46 --repo irirona/buzz-app dist/* \
+            --title "buzz-app + NIP-46 remote signer" \
+            --notes "Unsigned desktop builds of branch feat/nip46-remote-signer: macOS DMGs (arm64/x64 — right-click → Open on first launch) and Linux deb/AppImage. No updater, no code signing." \
+            || true
+          gh release upload irona-nip46 --repo irirona/buzz-app dist/* --clobber
