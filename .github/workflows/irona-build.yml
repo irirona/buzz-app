@@ -152,9 +152,15 @@ jobs:
           test -n "$RID"
           find dist -type f -print | sort > /tmp/files.txt
           cat /tmp/files.txt
-          while IFS= read -r fpath; do
+while IFS= read -r fpath; do
             fname=$(basename "$fpath")
+            ENC=$(node -e 'console.log(encodeURIComponent(process.argv[1]))' "$fname")
+            if curl -sf -o /dev/null -H "$AUTH" "$API/releases/tags/irona-nip46/assets/$fname"; then
+              echo "skip $fname (already attached)"
+              continue
+            fi
             echo "uploading $fname"
             curl -s -X POST -H "$AUTH" -H "Content-Type: application/octet-stream" \
-              --data-binary @"$fpath" "$UP/releases/$RID/assets?name=$fname" | head -c 300; echo
+              --data-binary @"$fpath" "$UP/releases/$RID/assets?name=$ENC" -o /tmp/up.json
+            python3 -c "import json;d=json.load(open('/tmp/up.json'));print(d.get('errors') and [e.get('code') for e in d['errors']] or d.get('name','ok'))"
           done
