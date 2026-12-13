@@ -101,3 +101,42 @@ jobs:
           path: src-tauri/dist-android/*.apk
           if-no-files-found: error
 
+  attach-to-release:
+    name: Attach APK to GitHub release
+    needs: android
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk-aarch64
+          path: dist-android
+
+      - name: Attach to irona-nip46 release
+        # Same upload recipe as irona-build.yml: direct Releases API upload,
+        # idempotent (skips assets already attached).
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          REPO=irirona/buzz-app
+          TAG=irona-nip46
+          for f in $(find dist-android -type f | sort); do
+            name=$(basename "$f")
+            if curl -sf -o /dev/null -I "https://github.com/$REPO/releases/download/$TAG/$name"; then
+              echo "Already attached, skipping: $name"
+              continue
+            fi
+            echo "Uploading: $name"
+            RELEASE_ID=$(curl -sf -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$REPO/releases/tags/$TAG" \
+              | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(String(JSON.parse(s).id))})')
+            curl -sf -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@$f" \
+              "https://uploads.github.com/repos/$REPO/releases/$RELEASE_ID/assets?name=$name" \
+              -o /dev/null
+            echo "Uploaded: $name"
+          done
+
