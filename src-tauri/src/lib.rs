@@ -1148,6 +1148,19 @@ pub fn run() {
         })
         .unwrap_or_else(|message| sign_out::exit_with(&message))
     });
+    // Android has no OS secure-storage helper yet, so identity init fails with
+    // `storage-unavailable`. There is no window yet to explain in, and exiting
+    // before one opens makes the splash a crash-restart loop. Instead the boot
+    // keeps a degraded, in-memory identity (sessions never restore or persist,
+    // sign-ins stay signed out across launches) and the webview surfaces the
+    // state through the normal `identity_restore` flow.
+    #[cfg(target_os = "android")]
+    let federated_identity = federated_identity::FederatedIdentity::new()
+        .unwrap_or_else(|message| {
+            eprintln!("buzz: identity storage unavailable, continuing degraded: {message}");
+            federated_identity::FederatedIdentity::new_degraded()
+        });
+    #[cfg(not(target_os = "android"))]
     let federated_identity = federated_identity::FederatedIdentity::new()
         .unwrap_or_else(|message| sign_out::exit_with(&message));
     let identity = IdentityHost::default();

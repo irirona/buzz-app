@@ -517,6 +517,70 @@ pub(crate) fn root() -> Result<PathBuf, &'static str> {
         .ok_or("storage-unavailable")
 }
 
+/// Android fallback when secure storage is unavailable at boot. Items live
+/// only for this process: sessions never restore or persist, and sign-ins
+/// stay signed out across launches. Chosen over exiting before any window
+/// opens, which on Android turns the splash into a crash-restart loop.
+#[cfg(all(not(test), target_os = "android"))]
+#[derive(Default)]
+pub(crate) struct MemoryStore {
+    item: Mutex<Option<Zeroizing<Vec<u8>>>>,
+    /// Revision-scoped refusal markers, echoing `SecureStore::refuse`.
+    markers: Mutex<Vec<String>>,
+}
+
+#[cfg(all(not(test), target_os = "android"))]
+impl Store for MemoryStore {
+    fn read(&self) -> Result<Option<Zeroizing<Vec<u8>>>, &'static str> {
+        Ok(self
+            .item
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone())
+    }
+    fn compare(
+        &self,
+        expected: Option<&[u8]>,
+        replacement: Option<&[u8]>,
+    ) -> Result<(), &'static str> {
+        let mut raw = self
+            .item
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if raw.as_ref().map(|value| value.as_slice()) != expected {
+            return Err("session-changed");
+        }
+        *raw = replacement.map(|value| Zeroizing::new(value.to_vec()));
+        Ok(())
+    }
+    fn load(&self) -> Result<LoadedRecord, &'static str> {
+        self.read().map(|raw| (raw, None))
+    }
+    fn remove(&self, expected: &[u8], revision: &str) -> Result<(), &'static str> {
+        self.markers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(0, revision.to_owned());
+        let result = self.compare(Some(expected), None);
+        if result.is_ok() {
+            self.markers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|marker| marker != revision);
+        }
+        result
+    }
+}
+
+#[cfg(all(not(test), target_os = "android"))]
+impl MemoryStore {
+    fn marker_lock(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+        self.markers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// Called before the existing boot owner deletes the human key or opens a WebView.
 pub(crate) fn remove_all(root: PathBuf) -> Result<(), String> {
     let entries = match fs::read_dir(&root) {
