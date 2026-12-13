@@ -11,7 +11,7 @@ name: Irona fork Android spike build
 on:
   workflow_dispatch:
   push:
-    branches: [feat/android-spike]
+    branches: [ci-dispatch]
 
 permissions:
   contents: write

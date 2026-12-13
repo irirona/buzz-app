@@ -4,7 +4,7 @@ name: Irona fork desktop builds
 # deb/AppImage, attached to the irona-nip46 GitHub Release.
 on:
   push:
-    branches: [feat/nip46-remote-signer]
+    branches: [ci-dispatch]
   workflow_dispatch:
 
 permissions:
