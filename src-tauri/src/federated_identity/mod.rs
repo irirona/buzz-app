@@ -611,6 +611,47 @@ impl FederatedIdentity {
             .collect::<Result<_, _>>()?;
         Self::open(first, &profile, peers, customers)
     }
+    /// Android only: an identity whose secure item is memory-backed. Used when
+    /// `new` cannot open secure storage; the app keeps running and the webview
+    /// shows a signed-out state that never survives a restart.
+    #[cfg(all(not(test), target_os = "android"))]
+    pub(crate) fn new_degraded() -> Self {
+        let servers = match option_env!("BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG")
+            .filter(|raw| !raw.is_empty())
+        {
+            Some(raw) => Config::parse_list(raw).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let customers = servers.iter().any(Config::is_built_in);
+        let mut servers = servers.into_iter().map(Some);
+        let first = servers.next().flatten();
+        Self::open_degraded(first, customers)
+    }
+    /// The degraded twin of `open`: same snapshot machinery, memory store.
+    #[cfg(all(not(test), target_os = "android"))]
+    fn open_degraded(config: Option<Config>, customers: bool) -> Self {
+        let fingerprint = hex::encode(Sha256::digest(
+            serde_json::to_vec(&config.as_ref().map(Config::identity))
+                .map_err(|_| "Invalid federated identity configuration")
+                .unwrap_or_default(),
+        ));
+        let account = hex::encode(Sha256::digest(format!(
+            "degraded\0{fingerprint}"
+        )));
+        let customers = customers.then(|| Customers {
+            profile: "degraded".into(),
+            record: None,
+        });
+        Self::build(
+            config,
+            fingerprint,
+            account,
+            Arc::new(store::MemoryStore::default()),
+            Vec::new(),
+            customers,
+            None,
+        )
+    }
     /// Each server's sessions are stored under its own descriptor, so a
     /// build's first server keeps the sessions it saved as the only one.
     fn open(
